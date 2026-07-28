@@ -1,11 +1,9 @@
 import {NextResponse} from "next/server";
-import Anthropic from "@anthropic-ai/sdk";
 import {saveMessage, upsertContactFromInbound, shouldSendWelcome, markWelcomeSent} from "@/lib/db"
 import {sendWelcomeEmail, sendAssistantReplyEmail} from "@/lib/email"
 import type {InboundPayload} from "@/lib/types";
 import {inboundAssistantSystemPrompt} from "@/lib/prompts/inbound-assistant";
-
-const anthropic = new Anthropic() 
+import {ollamaChat} from "@/lib/ollama";
 
 export async function POST(request: Request) {
     const payload: InboundPayload = await request.json();
@@ -26,7 +24,6 @@ export async function POST(request: Request) {
 
     if (await shouldSendWelcome(senderEmail)) {
         try {
-            // send email
             await sendWelcomeEmail(senderEmail, displayName);
             await markWelcomeSent(senderEmail)
         } catch (err) {
@@ -36,15 +33,13 @@ export async function POST(request: Request) {
 
     await saveMessage(conversationKey, "user", userMessage);
 
-    const response = await anthropic.messages.create({
-        model: "claude-sonnet-4-6",
-        max_tokens: 1024,
-        system: inboundAssistantSystemPrompt,
-        messages: [{role: "user", content: userMessage}]
-    })
-
-    const reply = response.content[0].type === "text" ?
-        response.content[0].text : "Sorry I cant generate a response right now";
+    let reply: string;
+    try {
+        reply = await ollamaChat(inboundAssistantSystemPrompt, userMessage);
+    } catch (err) {
+        console.error("[inbound] ollama failed", err);
+        reply = "Sorry, I was unable to generate a response right now.";
+    }
 
     await sendAssistantReplyEmail({
         to: senderEmail,
@@ -57,7 +52,6 @@ export async function POST(request: Request) {
 
     console.log(`[inbound] replied to ${senderEmail} | inbound: ${messageId}`)
     console.log(`[outbound] replied with: ${reply}`)
-
 
     return NextResponse.json({status: "ok"})
 }
